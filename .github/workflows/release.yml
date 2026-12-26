@@ -38,12 +38,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Use macos-26-intel to avoid GitHub's congested macOS arm64 runner pool.
+# Intel runners cross-compile arm64 iOS packages/IPAs identically.
 jobs:
   release:
     name: Build & Release
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     permissions:
       contents: write
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
 
     steps:
       - name: Checkout Main
@@ -73,8 +77,14 @@ jobs:
         env:
           BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
 
+      # Homebrew no longer ships prebuilt bottles for Intel Macs, so avoid compiling extra formulae.
+      # Theos packages .deb files using its bundled dm.pl when dpkg-deb is absent.
       - name: Install Dependencies
-        run: brew install make dpkg ldid
+        run: |
+          curl -fsSL -o /usr/local/bin/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          chmod +x /usr/local/bin/ldid
+          HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install make
+        timeout-minutes: 15
 
       - name: Add GNU Make to PATH
         run: |
@@ -89,7 +99,7 @@ jobs:
           submodules: recursive
 
       - name: Install cyan
-        run: pip install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
+        run: pipx install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
       - name: Cache iOS 26.5 SDK
         id: sdk-26
