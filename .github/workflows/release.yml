@@ -101,6 +101,28 @@ jobs:
       - name: Install cyan
         run: pipx install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
+      # scar has no prebuilt macOS x86_64 release binary, so build v0.1.0 from source and cache it.
+      - name: Cache scar (Intel macOS)
+        id: scar-cache
+        uses: actions/cache@v6
+        with:
+          path: scar-bin
+          key: scar-v0.1.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build scar from source
+        if: steps.scar-cache.outputs.cache-hit != 'true'
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          git clone --depth 1 --branch v0.1.0 https://github.com/theacrat/scar.git /tmp/scar
+          cargo build --release --manifest-path /tmp/scar/Cargo.toml
+          mkdir -p "${{ github.workspace }}/scar-bin"
+          install -m 755 /tmp/scar/target/release/scar "${{ github.workspace }}/scar-bin/scar"
+          rm -rf /tmp/scar
+
+      - name: Add scar to PATH
+        run: |
+          echo "${{ github.workspace }}/scar-bin" >> "$GITHUB_PATH"
+
       - name: Cache iOS 26.5 SDK
         id: sdk-26
         uses: actions/cache@v6
