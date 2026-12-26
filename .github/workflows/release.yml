@@ -39,11 +39,11 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  ffmpeg:
-    name: Build ffmpeg Stack
+  release:
+    name: Build & Release
     runs-on: macos-latest
-    outputs:
-      cache-key: ${{ steps.ffmpeg-key.outputs.key }}
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout Main
@@ -73,33 +73,6 @@ jobs:
         env:
           BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
 
-  build:
-    name: Build ${{ matrix.deploy_format }}
-    runs-on: macos-latest
-    needs: ffmpeg
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - deploy_format: rootfull
-            ipa: false
-          - deploy_format: rootless
-            ipa: false
-          - deploy_format: sideloaded
-            ipa: true
-          - deploy_format: trollstore
-            ipa: true
-
-    steps:
-      - name: Checkout Main
-        uses: actions/checkout@v6
-        with:
-          path: main
-          ref: ${{ github.event.inputs.commit_id || github.ref }}
-          submodules: recursive
-
       - name: Install Dependencies
         run: brew install make dpkg ldid
 
@@ -116,7 +89,6 @@ jobs:
           submodules: recursive
 
       - name: Install cyan
-        if: matrix.ipa
         run: pip install https://github.com/asdfzxcvbn/pyzule-rw/archive/main.zip
 
       - name: Cache iOS 26.5 SDK
@@ -159,7 +131,6 @@ jobs:
           echo "$TWEAK_NAME $TWEAK_VERSION"
 
       - name: Prepare X iPA
-        if: matrix.ipa
         id: x_version
         run: |
           wget "$IPA_URL" --no-verbose -O main/packages/com.atebits.Tweetie2.ipa
@@ -172,48 +143,68 @@ jobs:
           IPA_URL: ${{ inputs.decrypted_ipa_url }}
 
       - name: Prepare Image Pack
-        if: matrix.ipa && inputs.resource_pack_url != ''
+        if: inputs.resource_pack_url != ''
         run: |
           wget "$IMAGE_URL" --no-verbose -O main/resource-pack.zip
         env:
           IMAGE_URL: ${{ inputs.resource_pack_url }}
 
-      - name: ffmpeg Stack Caching
-        uses: actions/cache@v6
-        with:
-          path: |
-            ffmpeg-build
-            main/deps/ffmpeg-kit-next/build
-          key: ${{ needs.ffmpeg.outputs.cache-key }}
-
-      - name: Build Package
+      - name: Configure Makefile Target
         run: |
           cd ${{ github.workspace }}/main
           sed -i '' "s/^TARGET.*$/TARGET := iphone:clang:${{ inputs.sdk_version }}:${{ inputs.target_version }}/" Makefile
-          ./build.sh --${{ matrix.deploy_format }}
+
+      - name: Build rootfull
+        run: |
+          cd ${{ github.workspace }}/main
+          ./build.sh --rootfull
         env:
           THEOS: ${{ github.workspace }}/theos
           BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
 
-      - name: Rename IPA to include IPA version
-        if: matrix.ipa
-        run: |
-          mv "main/packages/$(ls -t main/packages | head -n1)" \
-             "main/packages/${{ steps.tweak_info.outputs.name }}-${{ matrix.deploy_format }}-X_${{ steps.tweak_info.outputs.version }}_${{ steps.x_version.outputs.version }}.${IPA_EXT}"
-        env:
-          IPA_EXT: ${{ matrix.deploy_format == 'trollstore' && 'tipa' || 'ipa' }}
-
-      - name: Rebrand IPA to Twitter variant
-        if: matrix.ipa
+      - name: Build rootless
         run: |
           cd ${{ github.workspace }}/main
+          ./build.sh --rootless
+        env:
+          THEOS: ${{ github.workspace }}/theos
+          BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
+
+      - name: Build & Rebrand sideloaded
+        run: |
+          cd ${{ github.workspace }}/main
+          ./build.sh --sideloaded
+          BUILT_IPA="$(ls -t packages/*.ipa | grep -v '^packages/com\.atebits\.Tweetie2\.ipa$' | head -n1)"
+          X_IPA="packages/${TWEAK_NAME}-sideloaded-X_${TWEAK_VERSION}_${X_VERSION}.ipa"
+          TWITTER_IPA="packages/${TWEAK_NAME}-sideloaded-Twitter_${TWEAK_VERSION}_${X_VERSION}.ipa"
+          mv "$BUILT_IPA" "$X_IPA"
           IMAGE_FLAG=""
           if [ -f resource-pack.zip ]; then IMAGE_FLAG="--resource-pack resource-pack.zip"; fi
-          ./rebrand.sh --twitter-branding $IMAGE_FLAG \
-            -o "packages/${{ steps.tweak_info.outputs.name }}-${{ matrix.deploy_format }}-Twitter_${{ steps.tweak_info.outputs.version }}_${{ steps.x_version.outputs.version }}.${IPA_EXT}" \
-            "packages/${{ steps.tweak_info.outputs.name }}-${{ matrix.deploy_format }}-X_${{ steps.tweak_info.outputs.version }}_${{ steps.x_version.outputs.version }}.${IPA_EXT}"
+          ./rebrand.sh --twitter-branding $IMAGE_FLAG -o "$TWITTER_IPA" "$X_IPA"
         env:
-          IPA_EXT: ${{ matrix.deploy_format == 'trollstore' && 'tipa' || 'ipa' }}
+          THEOS: ${{ github.workspace }}/theos
+          BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
+          TWEAK_NAME: ${{ steps.tweak_info.outputs.name }}
+          TWEAK_VERSION: ${{ steps.tweak_info.outputs.version }}
+          X_VERSION: ${{ steps.x_version.outputs.version }}
+
+      - name: Build & Rebrand trollstore
+        run: |
+          cd ${{ github.workspace }}/main
+          ./build.sh --trollstore
+          BUILT_TIPA="$(ls -t packages/*.tipa | head -n1)"
+          X_TIPA="packages/${TWEAK_NAME}-trollstore-X_${TWEAK_VERSION}_${X_VERSION}.tipa"
+          TWITTER_TIPA="packages/${TWEAK_NAME}-trollstore-Twitter_${TWEAK_VERSION}_${X_VERSION}.tipa"
+          mv "$BUILT_TIPA" "$X_TIPA"
+          IMAGE_FLAG=""
+          if [ -f resource-pack.zip ]; then IMAGE_FLAG="--resource-pack resource-pack.zip"; fi
+          ./rebrand.sh --twitter-branding $IMAGE_FLAG -o "$TWITTER_TIPA" "$X_TIPA"
+        env:
+          THEOS: ${{ github.workspace }}/theos
+          BUILD_DIR: ${{ github.workspace }}/ffmpeg-build
+          TWEAK_NAME: ${{ steps.tweak_info.outputs.name }}
+          TWEAK_VERSION: ${{ steps.tweak_info.outputs.version }}
+          X_VERSION: ${{ steps.x_version.outputs.version }}
 
       - name: Add to Draft Release
         if: ${{ inputs.create_release }}
